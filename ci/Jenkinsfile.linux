@@ -1,0 +1,176 @@
+@Library('shared-libraries') _
+
+// Linux build of ProTouchApiSimulator (Qt 5 in a Docker image, packaged with linuxdeployqt).
+// Jenkins job: "Linux ProTouchApiSimulator". It is started by the GitHub Actions in .github/workflows
+// (push to main and tags, pull request validation with ValidationBuild=true).
+
+// Fixed workspace: it is mounted into the container under the same path, so the build paths do not change.
+def workspace = '/opt/buildagent/work/zzz3k85f4a'
+
+pipeline {
+
+    agent {
+        node {
+            label           params.Agent ?: 'Linux-App-Builder-Fleet'
+            customWorkspace workspace
+        }
+    }
+
+    options {
+        timestamps()
+        skipDefaultCheckout(true)
+        timeout(time: 90, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '50', artifactNumToKeepStr: '20'))
+    }
+
+    parameters {
+        choice(name: 'Agent', choices: ['Linux-App-Builder-Fleet', 'Linux-builder'], description: 'Jenkins agent label to run on')
+        string(name: 'ApiSimulatorGit', defaultValue: 'git@github.com:WinCan/ProTouchApiSimulator.git', description: 'Repository to build')
+        string(name: 'docker_container_name', defaultValue: 'arch_20_07_05', description: 'Docker image with the Qt build tools')
+        string(name: 'BranchName', defaultValue: 'main', description: 'Git branch or tag to build')
+        string(name: 'QT_DIR', defaultValue: 'Qt', description: 'Qt directory inside the image')
+        string(name: 'QT_VERSION', defaultValue: '5.15.2', description: 'Qt version inside the image')
+        booleanParam(name: 'ValidationBuild', defaultValue: false, description: 'Pull request validation: build and archive build.zip, but do not upload to Artifactory')
+    }
+
+    environment {
+        // The pull request check keeps this name, so do not change it.
+        STATUS_CONTEXT = '[Linux ProTouch Api Simulator] continuous-integration/jenkins'
+    }
+
+    stages {
+
+        stage('Update parameters') {
+            steps {
+                printStarsWithMessage('Update parameters - from secret/config files')
+                script {
+                    currentBuild.displayName = "${params.BranchName}-${currentBuild.number}"
+                }
+                setEnvFromFiles('withCredentials', 'Root_C_Plus_Plus_secret')
+                setEnvFromFiles('configFile', 'Root_C_Plus_Plus')
+            }
+        }
+
+        stage('Download repository') {
+            steps {
+                printStarsWithMessage("Git checkout of ${params.ApiSimulatorGit}, branch: ${params.BranchName}")
+                // The container runs as root, so files of the previous build belong to root.
+                sh 'sudo rm -rf "$WORKSPACE"/*'
+                retry(2) {
+                    dir('ProTouchApiSimulator') {
+                        checkout scmGit(
+                            branches: [[name: "${params.BranchName}"]],
+                            extensions: [
+                                localBranch('**'),
+                                cloneOption(timeout: 120),
+                                [$class: 'SubmoduleOption', recursiveSubmodules: true]
+                            ],
+                            userRemoteConfigs: [[credentialsId: 'GitHubVX', url: "${params.ApiSimulatorGit}"]]
+                        )
+                    }
+                }
+            }
+        }
+
+        stage('Check version') {
+            steps {
+                printStarsWithMessage('Check version')
+                sh '''
+                    docker run -v /opt/buildagent/.docker_ccache/:/root/.ccache/ "$docker_container_name" \
+                        bash -c "qmake -v; cmake --version; g++ --version"
+                '''
+            }
+        }
+
+        stage('Compilation cmake static') {
+            steps {
+                printStarsWithMessage('Compilation cmake static')
+                // The git hash is written into CommonItems/Version.qml by CMake; git refuses a repository owned by
+                // another user, so it has to be marked as safe inside the container.
+                sh '''
+                    docker run -w /opt/buildagent/work/zzz3k85f4a \
+                        -v /opt/buildagent/.docker_ccache/:/root/.ccache/ \
+                        -v /opt/buildagent/lib:/opt/buildagent/lib:ro \
+                        -v /opt/buildagent/tools:/opt/buildagent/tools:ro \
+                        -v /opt/buildagent/plugins:/opt/buildagent/plugins:ro \
+                        -v /opt/buildagent/temp/agentTmp:/opt/buildagent/temp/agentTmp \
+                        -v /opt/buildagent/temp/buildTmp:/opt/buildagent/temp/buildTmp \
+                        -v /opt/buildagent/system:/opt/buildagent/system \
+                        -v "$(pwd)/":/opt/buildagent/work/zzz3k85f4a/ \
+                        "$docker_container_name" \
+                        bash -ec "
+                            git config --global --add safe.directory /opt/buildagent/work/zzz3k85f4a/ProTouchApiSimulator
+                            cd ProTouchApiSimulator/deployment_linux/
+                            cmake .. -G Ninja -DCMAKE_PREFIX_PATH=/$QT_DIR/$QT_VERSION/gcc_64 -DCMAKE_BUILD_TYPE=Release
+                            ninja
+                            bash deploy.sh
+                            ldd build/bin/ProTouchApiSimulator
+                        "
+                '''
+            }
+        }
+
+        stage('Prepare artifacts') {
+            steps {
+                printStarsWithMessage('Prepare artifacts')
+                // The build directory belongs to root (created in the container), hence sudo.
+                sh '''
+                    set -e
+                    cd ProTouchApiSimulator/deployment_linux/build/
+                    sudo zip -r build.zip *
+                    sudo mv build.zip ../
+                '''
+                archiveArtifacts artifacts: 'ProTouchApiSimulator/deployment_linux/build.zip', fingerprint: true
+            }
+        }
+
+        stage('Uploading artifactory') {
+            when { expression { !params.ValidationBuild } }
+            steps {
+                printStarsWithMessage('Uploading artifactory')
+                withCredentials([string(credentialsId: 'Artifactory_token', variable: 'JFrog_Token')]) {
+                    dir('ProTouchApiSimulator/deployment_linux') {
+                        sh '''
+                            set -e
+                            curl -k --fail -sS -u wincan:$JFrog_Token -T build.zip "https://services.beta.wincan.com/artifactory/WinCan/ProTouchApiSimulator/Linux/$BranchName/builds/$BUILD_NUMBER/"
+                            curl -k --fail -sS -u wincan:$JFrog_Token -T build.zip "https://services.beta.wincan.com/artifactory/WinCan/ProTouchApiSimulator/Linux/$BranchName/builds/newest/build.zip"
+                        '''
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            script { setCommitStatus('SUCCESS', 'Build Success!') }
+        }
+        failure {
+            script { setCommitStatus('FAILURE', 'Build Failed.') }
+        }
+        aborted {
+            script { setCommitStatus('ERROR', 'Build aborted.') }
+        }
+        cleanup {
+            script {
+                try {
+                    sh 'sudo rm -rf "$WORKSPACE"/*'
+                } catch (Exception e) {
+                    echo "Could not delete files from the workspace: ${e}"
+                }
+            }
+            cleanWs(notFailBuild: true)
+        }
+    }
+}
+
+// A problem with the commit status (for example a missing checkout) must not change the build result.
+def setCommitStatus(String state, String message) {
+    try {
+        dir('ProTouchApiSimulator') {
+            updateGithubCommitStatus(currentBuild, env.STATUS_CONTEXT, env.BUILD_URL, message, state)
+        }
+    } catch (Exception e) {
+        echo "Could not set the GitHub commit status ${state}: ${e}"
+    }
+}
