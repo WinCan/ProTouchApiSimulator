@@ -1,0 +1,172 @@
+@Library('shared-libraries') _
+
+// Windows build of ProTouchApiSimulator (static Qt 5 and MSYS2 mingw64 on the Windows build agents).
+// Jenkins job: "Windows ProTouchApiSimulator". It is started by the GitHub Actions in .github/workflows
+// (push to main and tags, pull request validation with ValidationBuild=true).
+
+// Fixed workspace: ccache keys depend on the source path, so the same path keeps the cache warm.
+def workspace = 'C:\\BuildAgent_Jenkins\\work\\7s83v83v4a'
+
+pipeline {
+
+    agent {
+        node {
+            label           params.Agent ?: 'Windows-App-Builder-Fleet'
+            customWorkspace workspace
+        }
+    }
+
+    options {
+        timestamps()
+        skipDefaultCheckout(true)
+        timeout(time: 90, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '50', artifactNumToKeepStr: '20'))
+    }
+
+    parameters {
+        choice(name: 'Agent', choices: ['Windows-App-Builder-Fleet', 'Windows_VX_builder'], description: 'Jenkins agent label to run on')
+        string(name: 'ApiSimulatorGit', defaultValue: 'git@github.com:WinCan/ProTouchApiSimulator.git', description: 'Repository to build')
+        string(name: 'BranchName', defaultValue: 'main', description: 'Git branch or tag to build. A name starting with "tag" also triggers the AWS publication job.')
+        booleanParam(name: 'ValidationBuild', defaultValue: false, description: 'Pull request validation: build and archive build.zip, but do not upload to Artifactory or publish')
+    }
+
+    environment {
+        // The pull request check keeps this name, so do not change it.
+        STATUS_CONTEXT = '[Windows ProTouch Api Simulator] continuous-integration/jenkins'
+    }
+
+    stages {
+
+        stage('Update parameters') {
+            steps {
+                printStarsWithMessage('Update parameters - from secret/config files')
+                script {
+                    currentBuild.displayName = "${params.BranchName}-${currentBuild.number}"
+                }
+                setEnvFromFiles('withCredentials', 'Root_C_Plus_Plus_secret')
+                setEnvFromFiles('configFile', 'Root_C_Plus_Plus')
+                setEnvFromFiles('configFile', 'PTApiSimulator_Windows_buildx86')
+            }
+        }
+
+        stage('Download repository') {
+            steps {
+                printStarsWithMessage("Git checkout of ${params.ApiSimulatorGit}, branch: ${params.BranchName}")
+                cleanWs()
+                retry(2) {
+                    dir('ProTouchApiSimulator') {
+                        checkout scmGit(
+                            branches: [[name: "${params.BranchName}"]],
+                            extensions: [
+                                localBranch('**'),
+                                cloneOption(timeout: 120),
+                                [$class: 'SubmoduleOption', recursiveSubmodules: true]
+                            ],
+                            userRemoteConfigs: [[credentialsId: 'GitHubVX', url: "${params.ApiSimulatorGit}"]]
+                        )
+                    }
+                }
+            }
+        }
+
+        stage('Check version') {
+            steps {
+                printStarsWithMessage('Check version')
+                bat '''
+                    qmake -v
+                    cmake --version
+                    g++ --version
+                    ninja --version
+                '''
+            }
+        }
+
+        stage('Compilation cmake static') {
+            steps {
+                printStarsWithMessage('Compilation cmake static')
+                // No "ninja install": the exe is taken from build\build\bin, and install would write to Program Files.
+                bat '''
+                    if exist build rmdir /s /q build
+                    mkdir build || exit /b 1
+                    cd build
+                    cmake ../ProTouchApiSimulator -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="C:/msys2_pt3/mingw64/qt5-static" || exit /b 1
+                    ninja || exit /b 1
+                '''
+                // Informational only: lists the DLLs the exe still needs.
+                bat(script: 'ntldd build\\build\\bin\\ProTouchApiSimulator.exe', returnStatus: true)
+            }
+        }
+
+        stage('Prepare artifacts') {
+            steps {
+                printStarsWithMessage('Prepare artifacts')
+                powershell '''
+                    $ErrorActionPreference = 'Stop'
+                    $exe = 'build\\build\\bin\\ProTouchApiSimulator.exe'
+                    if (-not (Test-Path -LiteralPath $exe)) { throw "$exe was not built" }
+                    Compress-Archive -LiteralPath $exe -DestinationPath 'build.zip' -Force
+                '''
+                archiveArtifacts artifacts: 'build.zip', fingerprint: true
+            }
+        }
+
+        stage('Uploading artifactory') {
+            when { expression { !params.ValidationBuild } }
+            steps {
+                printStarsWithMessage('Uploading artifactory')
+                withCredentials([string(credentialsId: 'Artifactory_token', variable: 'JFrog_Token')]) {
+                    bat '''
+                        curl -k --fail -sS -u wincan:%JFrog_Token% -T build.zip "https://services.beta.wincan.com/artifactory/WinCan/ProTouchApiSimulator/Windows/%BranchName%/builds/%BUILD_NUMBER%/" || exit /b 1
+                        curl -k --fail -sS -u wincan:%JFrog_Token% -T build.zip "https://services.beta.wincan.com/artifactory/WinCan/ProTouchApiSimulator/Windows/%BranchName%/builds/newest/build.zip" || exit /b 1
+                    '''
+                }
+            }
+        }
+
+        stage('Trigger publication builder') {
+            when {
+                expression { !params.ValidationBuild && params.BranchName.startsWith('tag') }
+            }
+            steps {
+                printStarsWithMessage('Trigger publication builder')
+                build(
+                    job: 'Publication To AWS ProTouchApiSimulator',
+                    parameters: [
+                        string(name: 'BranchName', value: "${params.BranchName}"),
+                        string(name: 'InstallationFiles_BuildNumber', value: "${currentBuild.number}")
+                    ],
+                    wait: false
+                )
+            }
+        }
+    }
+
+    post {
+        always {
+            archiveArtifacts artifacts: 'build/.ninja_log, build/CMakeFiles/CMakeError.log, build/CMakeFiles/CMakeOutput.log', allowEmptyArchive: true
+        }
+        success {
+            script { setCommitStatus('SUCCESS', 'Build Success!') }
+        }
+        failure {
+            script { setCommitStatus('FAILURE', 'Build Failed.') }
+        }
+        aborted {
+            script { setCommitStatus('ERROR', 'Build aborted.') }
+        }
+        cleanup {
+            cleanWs(notFailBuild: true)
+        }
+    }
+}
+
+// A problem with the commit status (for example a missing checkout) must not change the build result.
+def setCommitStatus(String state, String message) {
+    try {
+        dir('ProTouchApiSimulator') {
+            updateGithubCommitStatus(currentBuild, env.STATUS_CONTEXT, env.BUILD_URL, message, state)
+        }
+    } catch (Exception e) {
+        echo "Could not set the GitHub commit status ${state}: ${e}"
+    }
+}
