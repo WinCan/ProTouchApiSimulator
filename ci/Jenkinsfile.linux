@@ -148,6 +148,8 @@ pipeline {
                         sh '''
                             set -e
                             # Write with JenkinsArtifactsRole, not with the agent's own role (same as VX via Seats-Agent).
+                            # xtrace is off here so the session credentials never reach the console log.
+                            set +x
                             creds=$(aws sts assume-role --role-arn arn:aws:iam::488964942283:role/JenkinsArtifactsRole --role-session-name "protouch-$BUILD_NUMBER" --duration-seconds 900 --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
                             set -- $creds
                             export AWS_ACCESS_KEY_ID="$1" AWS_SECRET_ACCESS_KEY="$2" AWS_SESSION_TOKEN="$3"
