@@ -30,7 +30,7 @@ pipeline {
         string(name: 'BranchName', defaultValue: 'main', description: 'Git branch or tag to build')
         string(name: 'QT_DIR', defaultValue: 'Qt', description: 'Qt directory inside the image')
         string(name: 'QT_VERSION', defaultValue: '5.15.2', description: 'Qt version inside the image')
-        booleanParam(name: 'ValidationBuild', defaultValue: false, description: 'Pull request validation: build and archive build.zip, but do not upload to Artifactory')
+        booleanParam(name: 'ValidationBuild', defaultValue: false, description: 'Pull request validation: build and archive build.zip, but do not upload to Artifactory or S3')
     }
 
     environment {
@@ -134,6 +134,22 @@ pipeline {
                             set -e
                             curl -k --fail -sS -u wincan:$JFrog_Token -T build.zip "https://services.beta.wincan.com/artifactory/WinCan/ProTouchApiSimulator/Linux/$BranchName/builds/$BUILD_NUMBER/"
                             curl -k --fail -sS -u wincan:$JFrog_Token -T build.zip "https://services.beta.wincan.com/artifactory/WinCan/ProTouchApiSimulator/Linux/$BranchName/builds/newest/build.zip"
+                        '''
+                    }
+                }
+            }
+        }
+        stage('Uploading to S3') {
+            when { expression { !params.ValidationBuild } }
+            steps {
+                catchError(buildResult: 'UNSTABLE', stageResult: 'UNSTABLE') {
+                    printStarsWithMessage('Uploading to S3')
+                    dir('ProTouchApiSimulator/deployment_linux') {
+                        sh '''
+                            set -e
+                            base="s3://wincan-beta-builds-488964942283/ProTouchApiSimulator/Linux/$BranchName"
+                            aws s3 cp build.zip "$base/builds/$BUILD_NUMBER/build.zip" --only-show-errors
+                            aws s3 cp build.zip "$base/builds/newest/build.zip" --only-show-errors
                         '''
                     }
                 }

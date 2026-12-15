@@ -27,7 +27,7 @@ pipeline {
         choice(name: 'Agent', choices: ['Windows-App-Builder-Fleet', 'Windows_VX_builder'], description: 'Jenkins agent label to run on')
         string(name: 'ApiSimulatorGit', defaultValue: 'git@github.com:WinCan/ProTouchApiSimulator.git', description: 'Repository to build')
         string(name: 'BranchName', defaultValue: 'main', description: 'Git branch or tag to build. A name starting with "tag" also publishes to AWS (a validation build only runs a dry run).')
-        booleanParam(name: 'ValidationBuild', defaultValue: false, description: 'Pull request validation: build and archive build.zip, but do not upload to Artifactory or publish')
+        booleanParam(name: 'ValidationBuild', defaultValue: false, description: 'Pull request validation: build and archive build.zip, but do not upload to Artifactory, S3 or publish')
     }
 
     environment {
@@ -118,6 +118,28 @@ pipeline {
                     bat '''
                         curl -k --fail -sS -u wincan:%JFrog_Token% -T build.zip "https://services.beta.wincan.com/artifactory/WinCan/ProTouchApiSimulator/Windows/%BranchName%/builds/%BUILD_NUMBER%/" || exit /b 1
                         curl -k --fail -sS -u wincan:%JFrog_Token% -T build.zip "https://services.beta.wincan.com/artifactory/WinCan/ProTouchApiSimulator/Windows/%BranchName%/builds/newest/build.zip" || exit /b 1
+                    '''
+                }
+            }
+        }
+
+        // Parallel copy of build.zip to the CI S3 bucket (see DA-701). A failure only marks the build UNSTABLE,
+        // Artifactory stays the source of truth until it is switched off.
+        stage('Uploading to S3') {
+            when { expression { !params.ValidationBuild } }
+            steps {
+                catchError(buildResult: 'UNSTABLE', stageResult: 'UNSTABLE') {
+                    printStarsWithMessage('Uploading to S3')
+                    powershell '''
+                        $ErrorActionPreference = 'Stop'
+                        $aws = (Get-Command aws -ErrorAction SilentlyContinue).Source
+                        if (-not $aws) { $aws = 'C:\\Program Files\\Amazon\\AWSCLIV2\\aws.exe' }
+                        if (-not (Test-Path -LiteralPath $aws)) { throw "AWS CLI was not found on this agent" }
+                        $base = "s3://wincan-beta-builds-488964942283/ProTouchApiSimulator/Windows/$env:BranchName"
+                        foreach ($key in @("builds/$env:BUILD_NUMBER/build.zip", 'builds/newest/build.zip')) {
+                            & $aws s3 cp 'build.zip' "$base/$key" --only-show-errors
+                            if ($LASTEXITCODE -ne 0) { throw "aws s3 cp to $key failed with exit code $LASTEXITCODE" }
+                        }
                     '''
                 }
             }
