@@ -26,7 +26,7 @@ pipeline {
     parameters {
         choice(name: 'Agent', choices: ['Windows-App-Builder-Fleet', 'Windows_VX_builder'], description: 'Jenkins agent label to run on')
         string(name: 'ApiSimulatorGit', defaultValue: 'git@github.com:WinCan/ProTouchApiSimulator.git', description: 'Repository to build')
-        string(name: 'BranchName', defaultValue: 'main', description: 'Git branch or tag to build. A name starting with "tag" also triggers the AWS publication job.')
+        string(name: 'BranchName', defaultValue: 'main', description: 'Git branch or tag to build. A name starting with "tag" also publishes to AWS (a validation build only runs a dry run).')
         booleanParam(name: 'ValidationBuild', defaultValue: false, description: 'Pull request validation: build and archive build.zip, but do not upload to Artifactory or publish')
     }
 
@@ -123,28 +123,27 @@ pipeline {
             }
         }
 
-        stage('Trigger publication builder') {
-            when {
-                expression { !params.ValidationBuild && params.BranchName.startsWith('tag') }
-            }
+        // Replaces the former job "Publication To AWS ProTouchApiSimulator": the zip built above is published
+        // straight from the workspace. A validation build of a "tag" branch only runs publish.py --dry-run.
+        stage('Publish to AWS') {
+            when { expression { params.BranchName.startsWith('tag') } }
             steps {
-                printStarsWithMessage('Trigger publication builder')
-                build(
-                    job: 'Publication To AWS ProTouchApiSimulator',
-                    parameters: [
-                        string(name: 'BranchName', value: "${params.BranchName}"),
-                        string(name: 'InstallationFiles_BuildNumber', value: "${currentBuild.number}")
-                    ],
-                    wait: false
-                )
+                printStarsWithMessage('Publish to AWS')
+                setEnvFromFiles('withCredentials', 'PTApiSimulator_Windows_APublicationToAWS')
+                script {
+                    def dryRun = params.ValidationBuild ? '--dry-run' : ''
+                    bat """
+                        copy /y build.zip ProTouchApiSimulator\\publication\\ProTouchApiSimulator.zip || exit /b 1
+                        cd ProTouchApiSimulator\\publication
+                        python --version
+                        python publish.py ProTouchApiSimulator.zip ${dryRun} || exit /b 1
+                    """
+                }
             }
         }
     }
 
     post {
-        always {
-            archiveArtifacts artifacts: 'build/.ninja_log, build/CMakeFiles/CMakeError.log, build/CMakeFiles/CMakeOutput.log', allowEmptyArchive: true
-        }
         success {
             script { setCommitStatus('SUCCESS', 'Build Success!') }
         }
