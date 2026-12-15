@@ -26,7 +26,7 @@ pipeline {
     parameters {
         choice(name: 'Agent', choices: ['Windows-App-Builder-Fleet', 'Windows_VX_builder'], description: 'Jenkins agent label to run on')
         string(name: 'ApiSimulatorGit', defaultValue: 'git@github.com:WinCan/ProTouchApiSimulator.git', description: 'Repository to build')
-        string(name: 'BranchName', defaultValue: 'main', description: 'Git branch or tag to build. A name starting with "tag" also triggers the AWS publication job.')
+        string(name: 'BranchName', defaultValue: 'main', description: 'Git branch or tag to build. A name starting with "tag" also publishes to AWS (a validation build only runs a dry run).')
         booleanParam(name: 'ValidationBuild', defaultValue: false, description: 'Pull request validation: build and archive build.zip, but do not upload to Artifactory or publish')
     }
 
@@ -123,28 +123,33 @@ pipeline {
             }
         }
 
-        stage('Trigger publication builder') {
-            when {
-                expression { !params.ValidationBuild && params.BranchName.startsWith('tag') }
-            }
+        // Replaces the former job "Publication To AWS ProTouchApiSimulator": the zip built above is published
+        // straight from the workspace with the AWS CLI of the agent (publication/publish.py needs boto3, which the
+        // agent does not have; it stays for manual use). A validation build of a "tag" branch only runs a dry run.
+        stage('Publish to AWS') {
+            when { expression { params.BranchName.startsWith('tag') } }
             steps {
-                printStarsWithMessage('Trigger publication builder')
-                build(
-                    job: 'Publication To AWS ProTouchApiSimulator',
-                    parameters: [
-                        string(name: 'BranchName', value: "${params.BranchName}"),
-                        string(name: 'InstallationFiles_BuildNumber', value: "${currentBuild.number}")
-                    ],
-                    wait: false
-                )
+                printStarsWithMessage('Publish to AWS')
+                setEnvFromFiles('withCredentials', 'PTApiSimulator_Windows_APublicationToAWS')
+                powershell '''
+                    $ErrorActionPreference = 'Stop'
+                    Copy-Item -LiteralPath 'build.zip' -Destination 'ProTouchApiSimulator.zip' -Force
+                    $awsArgs = @('s3', 'cp', 'ProTouchApiSimulator.zip', 's3://protouch-updates/production/ProTouchApiSimulator.zip',
+                                 '--content-disposition', 'attachment; filename=ProTouchApiSimulator.zip', '--only-show-errors')
+                    if ($env:ValidationBuild -eq 'true') { $awsArgs += '--dryrun' }
+                    # The PATH imported from the config files has no AWS CLI, so look at its default install folder too.
+                    $aws = (Get-Command aws -ErrorAction SilentlyContinue).Source
+                    if (-not $aws) { $aws = 'C:\\Program Files\\Amazon\\AWSCLIV2\\aws.exe' }
+                    if (-not (Test-Path -LiteralPath $aws)) { throw "AWS CLI was not found on this agent" }
+                    Write-Host "Using $aws"
+                    & $aws --version
+                    & $aws @awsArgs
+                    if ($LASTEXITCODE -ne 0) { throw "aws s3 cp failed with exit code $LASTEXITCODE" }
+                '''
             }
         }
     }
-
     post {
-        always {
-            archiveArtifacts artifacts: 'build/.ninja_log, build/CMakeFiles/CMakeError.log, build/CMakeFiles/CMakeOutput.log', allowEmptyArchive: true
-        }
         success {
             script { setCommitStatus('SUCCESS', 'Build Success!') }
         }
