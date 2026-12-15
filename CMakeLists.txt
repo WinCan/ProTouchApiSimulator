@@ -69,7 +69,8 @@ if(CMAKE_BUILD_TYPE MATCHES Release)
                               -static-libgcc
                               -static-libstdc++
                               z
-                              zstd)
+                              zstd
+                              ssp)
     endif()
 endif()
 
