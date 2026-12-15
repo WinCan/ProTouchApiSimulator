@@ -124,25 +124,26 @@ pipeline {
         }
 
         // Replaces the former job "Publication To AWS ProTouchApiSimulator": the zip built above is published
-        // straight from the workspace. A validation build of a "tag" branch only runs publish.py --dry-run.
+        // straight from the workspace with the AWS CLI of the agent (publication/publish.py needs boto3, which the
+        // agent does not have; it stays for manual use). A validation build of a "tag" branch only runs a dry run.
         stage('Publish to AWS') {
             when { expression { params.BranchName.startsWith('tag') } }
             steps {
                 printStarsWithMessage('Publish to AWS')
                 setEnvFromFiles('withCredentials', 'PTApiSimulator_Windows_APublicationToAWS')
-                script {
-                    def dryRun = params.ValidationBuild ? '--dry-run' : ''
-                    bat """
-                        copy /y build.zip ProTouchApiSimulator\\publication\\ProTouchApiSimulator.zip || exit /b 1
-                        cd ProTouchApiSimulator\\publication
-                        python --version
-                        python publish.py ProTouchApiSimulator.zip ${dryRun} || exit /b 1
-                    """
-                }
+                powershell '''
+                    $ErrorActionPreference = 'Stop'
+                    Copy-Item -LiteralPath 'build.zip' -Destination 'ProTouchApiSimulator.zip' -Force
+                    $awsArgs = @('s3', 'cp', 'ProTouchApiSimulator.zip', 's3://protouch-updates/production/ProTouchApiSimulator.zip',
+                                 '--content-disposition', 'attachment; filename=ProTouchApiSimulator.zip', '--only-show-errors')
+                    if ($env:ValidationBuild -eq 'true') { $awsArgs += '--dryrun' }
+                    aws --version
+                    aws @awsArgs
+                    if ($LASTEXITCODE -ne 0) { throw "aws s3 cp failed with exit code $LASTEXITCODE" }
+                '''
             }
         }
     }
-
     post {
         success {
             script { setCommitStatus('SUCCESS', 'Build Success!') }

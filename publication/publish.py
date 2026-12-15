@@ -23,11 +23,9 @@ class Progress:
 
 parser = argparse.ArgumentParser()
 parser.add_argument("filePath", type=str, help="Path to Simulator package file", nargs=1)
-parser.add_argument("--dry-run", action="store_true", help="Check the file and the Python modules, do not upload")
 
 progress = Progress()
-args = parser.parse_args()
-filePath = args.filePath[0]
+filePath = parser.parse_args().filePath[0]
 
 if not os.path.isfile(filePath):
     print("Simulator package file doesn't exist")
@@ -35,10 +33,6 @@ if not os.path.isfile(filePath):
 
 target_dir = "production/"
 fileName = os.path.basename(filePath)
-
-if args.dry_run:
-    print("Dry run: would upload {} to s3://{}/{}{}".format(filePath, BUCKET_NAME, target_dir, fileName))
-    exit(0)
 
 s3 = boto3.resource("s3")
 bucket = s3.Bucket(BUCKET_NAME)
