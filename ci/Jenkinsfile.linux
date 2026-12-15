@@ -147,9 +147,15 @@ pipeline {
                     dir('ProTouchApiSimulator/deployment_linux') {
                         sh '''
                             set -e
-                            base="s3://wincan-beta-builds-488964942283/ProTouchApiSimulator/Linux/$BranchName"
-                            aws s3 cp build.zip "$base/builds/$BUILD_NUMBER/build.zip" --only-show-errors
-                            aws s3 cp build.zip "$base/builds/newest/build.zip" --only-show-errors
+                            # Write with JenkinsArtifactsRole, not with the agent's own role (same as VX via Seats-Agent).
+                            creds=$(aws sts assume-role --role-arn arn:aws:iam::488964942283:role/JenkinsArtifactsRole --role-session-name "protouch-$BUILD_NUMBER" --duration-seconds 900 --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
+                            set -- $creds
+                            export AWS_ACCESS_KEY_ID="$1" AWS_SECRET_ACCESS_KEY="$2" AWS_SESSION_TOKEN="$3"
+                            # Layout of the CI bucket (envs/artifacts in wincan-cicd-infra-terraform).
+                            bucket=s3://wincan-beta-builds-488964942283
+                            prefix="protouchapisimulator/linux/$BranchName"
+                            aws s3 cp build.zip "$bucket/builds/$prefix/$BUILD_NUMBER/build.zip" --only-show-errors
+                            aws s3 cp build.zip "$bucket/latest/$prefix/build.zip" --only-show-errors
                         '''
                     }
                 }

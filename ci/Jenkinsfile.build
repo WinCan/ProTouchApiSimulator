@@ -135,9 +135,22 @@ pipeline {
                         $aws = (Get-Command aws -ErrorAction SilentlyContinue).Source
                         if (-not $aws) { $aws = 'C:\\Program Files\\Amazon\\AWSCLIV2\\aws.exe' }
                         if (-not (Test-Path -LiteralPath $aws)) { throw "AWS CLI was not found on this agent" }
-                        $base = "s3://wincan-beta-builds-488964942283/ProTouchApiSimulator/Windows/$env:BranchName"
-                        foreach ($key in @("builds/$env:BUILD_NUMBER/build.zip", 'builds/newest/build.zip')) {
-                            & $aws s3 cp 'build.zip' "$base/$key" --only-show-errors
+                        # Write with JenkinsArtifactsRole, not with the agent's own role (same as VX via Seats-Agent).
+                        $json = & $aws sts assume-role --role-arn 'arn:aws:iam::488964942283:role/JenkinsArtifactsRole' --role-session-name "protouch-$env:BUILD_NUMBER" --duration-seconds 900 --output json
+                        if ($LASTEXITCODE -ne 0) { throw "sts assume-role failed with exit code $LASTEXITCODE" }
+                        $creds = ($json | ConvertFrom-Json).Credentials
+                        $env:AWS_ACCESS_KEY_ID = $creds.AccessKeyId
+                        $env:AWS_SECRET_ACCESS_KEY = $creds.SecretAccessKey
+                        $env:AWS_SESSION_TOKEN = $creds.SessionToken
+                        $json = $null; $creds = $null
+                        # Layout of the CI bucket (envs/artifacts in wincan-cicd-infra-terraform):
+                        #   builds/<product>/<component>/<branch>/<build>/   90 days
+                        #   latest/<product>/<component>/<branch>/           kept, overwritten by each build
+                        $bucket = 's3://wincan-beta-builds-488964942283'
+                        $prefix = "protouchapisimulator/windows/$env:BranchName"
+                        $keys = @("builds/$prefix/$env:BUILD_NUMBER/build.zip", "latest/$prefix/build.zip")
+                        foreach ($key in $keys) {
+                            & $aws s3 cp 'build.zip' "$bucket/$key" --only-show-errors
                             if ($LASTEXITCODE -ne 0) { throw "aws s3 cp to $key failed with exit code $LASTEXITCODE" }
                         }
                     '''
