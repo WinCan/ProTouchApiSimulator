@@ -1,16 +1,34 @@
 name: "ValidateProTouchApiSimulator"
 on:
-  pull_request:
-    types: [opened, synchronize]
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
 
 jobs:
   run-updater:
-    runs-on: windows-latest
+    # Jenkins builds the branch from this repository, so a pull request from a fork cannot be validated.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
     steps:
-    - name: Run Validation Jenkins Job
+    - name: Run validation Jenkins job Windows ProTouchApiSimulator
+      shell: bash
       run: |
-        $BRANCH_NAME = "${{ github.head_ref }}"
-        $url_windows = "https://services.beta.wincan.com/jenkins/job/Windows%20ProTouchApiSimulator/buildWithParameters?token=K1tUySyEPD84PjFANsbpCa&ValidationBuild=true&BranchName=" + $BRANCH_NAME
-        curl -X POST $url_windows -u jenkins-triggers:${{secrets.JENKINS_KEY}} -k
-        $url_linux = "https://services.beta.wincan.com/jenkins/job/Linux%20ProTouchApiSimulator/buildWithParameters?token=K1tUySyEPD84PjFANsbpCa&ValidationBuild=true&BranchName=" + $BRANCH_NAME
-        curl -X POST $url_linux -u jenkins-triggers:${{secrets.JENKINS_KEY}} -k
+        BRANCH_NAME_ENC=$(python3 -c 'import os,urllib.parse; print(urllib.parse.quote(os.environ["BRANCH_NAME"], safe=""))')
+        curl --fail --show-error -sS -X POST "https://services.beta.wincan.com/jenkins/job/Windows%20ProTouchApiSimulator/buildWithParameters?token=${JENKINS_TRIGGER_TOKEN}&ValidationBuild=true&BranchName=${BRANCH_NAME_ENC}" -u "jenkins-triggers:${JENKINS_KEY}"
+      env:
+        BRANCH_NAME: ${{ github.head_ref }}
+        JENKINS_TRIGGER_TOKEN: ${{ secrets.JENKINS_TRIGGER_TOKEN_WINDOWS_PROTOUCH_API_SIMULATOR }}
+        JENKINS_KEY: ${{ secrets.JENKINS_KEY }}
+
+    - name: Run validation Jenkins job Linux ProTouchApiSimulator
+      if: ${{ !cancelled() }}
+      shell: bash
+      run: |
+        BRANCH_NAME_ENC=$(python3 -c 'import os,urllib.parse; print(urllib.parse.quote(os.environ["BRANCH_NAME"], safe=""))')
+        curl --fail --show-error -sS -X POST "https://services.beta.wincan.com/jenkins/job/Linux%20ProTouchApiSimulator/buildWithParameters?token=${JENKINS_TRIGGER_TOKEN}&ValidationBuild=true&BranchName=${BRANCH_NAME_ENC}" -u "jenkins-triggers:${JENKINS_KEY}"
+      env:
+        BRANCH_NAME: ${{ github.head_ref }}
+        JENKINS_TRIGGER_TOKEN: ${{ secrets.JENKINS_TRIGGER_TOKEN_LINUX_PROTOUCH_API_SIMULATOR }}
+        JENKINS_KEY: ${{ secrets.JENKINS_KEY }}
