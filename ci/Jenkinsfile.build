@@ -110,7 +110,6 @@ pipeline {
             }
         }
 
-        // Copy of build.zip to the CI S3 bucket (see DA-701/DA-709); Artifactory is no longer used.
         stage('Uploading to S3') {
             when { expression { !params.ValidationBuild } }
             steps {
